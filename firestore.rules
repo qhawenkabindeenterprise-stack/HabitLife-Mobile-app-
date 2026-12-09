@@ -1,0 +1,106 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny all unknown paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 256 &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 100)) &&
+             (!('authProvider' in data) || (data.authProvider is string && data.authProvider.size() <= 50)) &&
+             (!('level' in data) || (data.level is int && data.level >= 1 && data.level <= 100)) &&
+             (!('levelTitle' in data) || (data.levelTitle is string && data.levelTitle.size() <= 100)) &&
+             (!('xp' in data) || (data.xp is int && data.xp >= 0)) &&
+             (!('disciplineCoins' in data) || (data.disciplineCoins is int && data.disciplineCoins >= 0)) &&
+             (!('cleanDaysTotal' in data) || (data.cleanDaysTotal is int && data.cleanDaysTotal >= 0)) &&
+             (!('urgesDefeated' in data) || (data.urgesDefeated is int && data.urgesDefeated >= 0));
+    }
+
+    function isValidUserHabit(data) {
+      return data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+             data.title is string && data.title.size() > 0 && data.title.size() <= 150 &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 500)) &&
+             data.type is string && (data.type == 'GOOD' || data.type == 'BAD') &&
+             (!('category' in data) || (data.category is string && data.category.size() <= 50)) &&
+             (!('timeOfDay' in data) || (data.timeOfDay is string && data.timeOfDay.size() <= 50)) &&
+             (!('streak' in data) || (data.streak is int && data.streak >= 0)) &&
+             (!('bestStreak' in data) || (data.bestStreak is int && data.bestStreak >= 0)) &&
+             (!('underloadStage' in data) || (data.underloadStage is int && data.underloadStage >= 1)) &&
+             (!('currentDailyAllowance' in data) || (data.currentDailyAllowance is int && data.currentDailyAllowance >= 0)) &&
+             (!('unit' in data) || (data.unit is string && data.unit.size() <= 30)) &&
+             (!('isCompletedToday' in data) || data.isCompletedToday is bool);
+    }
+
+    // User profile documents - isolated by userId
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false; // Cannot enumerate users collection
+
+      allow create: if isOwner(userId) && isValidId(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'email', 'createdAt']) &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isOwner(userId) && isValidId(userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'authProvider', 'level', 'levelTitle',
+                         'xp', 'disciplineCoins', 'cleanDaysTotal', 'urgesDefeated', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Subcollection: Habits of user
+      match /habits/{habitId} {
+        allow get, list: if isOwner(userId) && isValidId(userId);
+
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(habitId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'title', 'type', 'createdAt']) &&
+                         incoming().createdAt is timestamp &&
+                         incoming().createdAt <= request.time &&
+                         isValidUserHabit(incoming());
+
+        allow update: if isOwner(userId) && isValidId(userId) && isValidId(habitId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidUserHabit(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'description', 'type', 'category', 'timeOfDay',
+                           'streak', 'bestStreak', 'underloadStage', 'currentDailyAllowance',
+                           'unit', 'isCompletedToday', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(habitId);
+      }
+    }
+  }
+}

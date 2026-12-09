@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">Habit Life</string>
+    <string name="habits_title">Habits</string>
+    <string name="analytics_title">Analytics</string>
+    <string name="blocker_title">Shield</string>
+    <string name="science_title">Science</string>
+    <string name="community_title">Circle</string>
+    <string name="good_habits_tab">Good Habits</string>
+    <string name="bad_habits_tab">Underload Taper</string>
+    <string name="add_habit_button">Add Habit</string>
+    <string name="emergency_sos">Urge SOS</string>
+    <string name="urge_surfing_title">Urge Surfing</string>
+    <string name="app_blocker_heading">Digital Shield &amp; App Blocker</string>
+</resources>

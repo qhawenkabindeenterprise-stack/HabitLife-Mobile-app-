@@ -1,0 +1,143 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User account details, authentication metadata, and progression stats stored in Firebase",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Unique Firebase Authentication UID of the user"
+        },
+        "email": {
+          "type": "string",
+          "description": "User email address"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name or pseudonym"
+        },
+        "authProvider": {
+          "type": "string",
+          "description": "Primary authentication provider (e.g. google.com or password)"
+        },
+        "level": {
+          "type": "integer",
+          "description": "Self-mastery level"
+        },
+        "levelTitle": {
+          "type": "string",
+          "description": "Rank title (e.g. Novice Ascender)"
+        },
+        "xp": {
+          "type": "integer",
+          "description": "Discipline experience points"
+        },
+        "disciplineCoins": {
+          "type": "integer",
+          "description": "Earned coins"
+        },
+        "cleanDaysTotal": {
+          "type": "integer",
+          "description": "Total clean habit days logged"
+        },
+        "urgesDefeated": {
+          "type": "integer",
+          "description": "Number of cravings overcome using urge surfing"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp. Clients must submit FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp. Clients must submit FieldValue.serverTimestamp()"
+        }
+      },
+      "required": ["userId", "email", "createdAt"]
+    },
+    "UserHabit": {
+      "title": "UserHabit",
+      "description": "Personal good habit commitment or bad habit tapering underload protocol",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique habit document ID"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Owner user UID"
+        },
+        "title": {
+          "type": "string",
+          "description": "Habit title"
+        },
+        "description": {
+          "type": "string",
+          "description": "Habit description"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["GOOD", "BAD"],
+          "description": "Habit type"
+        },
+        "category": {
+          "type": "string",
+          "description": "Category identifier"
+        },
+        "timeOfDay": {
+          "type": "string",
+          "description": "Scheduled time of day"
+        },
+        "streak": {
+          "type": "integer",
+          "description": "Active consecutive day streak"
+        },
+        "bestStreak": {
+          "type": "integer",
+          "description": "Longest recorded streak"
+        },
+        "underloadStage": {
+          "type": "integer",
+          "description": "Stage in progressive underload"
+        },
+        "currentDailyAllowance": {
+          "type": "integer",
+          "description": "Daily allowance for tapering"
+        },
+        "unit": {
+          "type": "string",
+          "description": "Measurement unit"
+        },
+        "isCompletedToday": {
+          "type": "boolean",
+          "description": "Today's completion status"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Update timestamp"
+        }
+      },
+      "required": ["userId", "title", "type", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "Stores user account details and discipline stats isolated by userId"
+    },
+    "/users/{userId}/habits/{habitId}": {
+      "schema": "UserHabit",
+      "description": "Stores user habits isolated under the owner document"
+    }
+  }
+}

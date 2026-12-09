@@ -1,0 +1,6 @@
+{
+  "name": "Habit Life",
+  "description": "Habit Life: Mindful habit tracker with progressive underload for breaking addictions, streaks, gamified rewards, app blocker, community testimonials, and evidence-based science stories.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
