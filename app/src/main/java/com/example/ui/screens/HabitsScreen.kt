@@ -105,6 +105,7 @@ import com.example.data.model.HabitEntity
 import com.example.data.model.HabitType
 import com.example.ui.components.HabitCard
 import com.example.ui.components.MascotBanner
+import com.example.ui.components.RememberItemsDialog
 import com.example.ui.components.UnderloadHabitCard
 import com.example.ui.theme.AmberUnderload
 import com.example.ui.theme.CoralWarning
@@ -160,7 +161,6 @@ fun HabitsScreen(
     var showAddHomeTaskDialog by remember { mutableStateOf(false) }
     var homeTaskInput by remember { mutableStateOf("") }
     var showRememberItemsDialog by remember { mutableStateOf(false) }
-    var rememberItemInput by remember { mutableStateOf("") }
 
     val calState = uiState.calendarSyncState
 
@@ -785,6 +785,9 @@ fun HabitsScreen(
                 val pendingRememberCount = remember(uiState.rememberItems) {
                     uiState.rememberItems.count { !it.isDone }
                 }
+                val scheduledNotifyCount = remember(uiState.rememberItems) {
+                    uiState.rememberItems.count { !it.isDone && it.reminderEnabled && !it.reminderTime.isNullOrBlank() }
+                }
                 Button(
                     onClick = { showRememberItemsDialog = true },
                     shape = RoundedCornerShape(18.dp),
@@ -804,7 +807,10 @@ fun HabitsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
                             Surface(
                                 shape = CircleShape,
                                 color = AmberUnderload.copy(alpha = 0.18f),
@@ -812,7 +818,11 @@ fun HabitsScreen(
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
-                                        imageVector = Icons.Default.Bookmark,
+                                        imageVector = if (scheduledNotifyCount > 0) {
+                                            Icons.Default.NotificationsActive
+                                        } else {
+                                            Icons.Default.Bookmark
+                                        },
                                         contentDescription = null,
                                         tint = AmberUnderload,
                                         modifier = Modifier.size(19.dp)
@@ -822,25 +832,30 @@ fun HabitsScreen(
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(horizontalAlignment = Alignment.Start) {
                                 Text(
-                                    text = "Remember Items List",
+                                    text = "Remind & Remember Items List",
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = TextWhite
                                 )
                                 Text(
-                                    text = if (pendingRememberCount > 0) {
-                                        "$pendingRememberCount item(s) to remember"
-                                    } else {
-                                        "Save quick items & things to remember"
+                                    text = when {
+                                        uiState.isRememberTwoMinuteNotifyEnabled && pendingRememberCount > 0 ->
+                                            "$pendingRememberCount item(s) • Notify every 2m ON (before leaving)"
+                                        pendingRememberCount > 0 && scheduledNotifyCount > 0 ->
+                                            "$pendingRememberCount item(s) • $scheduledNotifyCount custom notification(s) set"
+                                        pendingRememberCount > 0 ->
+                                            "$pendingRememberCount item(s) • Tap for 2m & custom reminders"
+                                        else ->
+                                            "Add items, 2-min alerts & custom notification times"
                                     },
                                     fontSize = 11.sp,
-                                    color = TextMutedLavender
+                                    color = if (uiState.isRememberTwoMinuteNotifyEnabled) NeonEmerald else TextMutedLavender
                                 )
                             }
                         }
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = "Open Remember Items List",
+                            contentDescription = "Open Remind Items List",
                             tint = AmberUnderload,
                             modifier = Modifier.size(18.dp)
                         )
@@ -1636,161 +1651,24 @@ fun HabitsScreen(
         )
     }
 
-    // Remember Items List Dialog
+    // Remind & Remember Items List Dialog with 2-min leave-home & custom-time notifications
     if (showRememberItemsDialog) {
-        Dialog(onDismissRequest = { showRememberItemsDialog = false }) {
-            Card(
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = TwilightSurface),
-                border = BorderStroke(1.5.dp, AmberUnderload.copy(alpha = 0.6f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("remember_items_dialog")
-            ) {
-                Column(modifier = Modifier.padding(18.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Remember Items List",
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = TextWhite
-                            )
-                            Text(
-                                text = "Quick checklist for items you must not forget",
-                                fontSize = 11.sp,
-                                color = TextMutedLavender
-                            )
-                        }
-                        IconButton(
-                            onClick = { showRememberItemsDialog = false },
-                            modifier = Modifier.minimumInteractiveComponentSize()
-                        ) {
-                            Icon(imageVector = Icons.Default.Close, contentDescription = "Close", tint = TextMutedLavender)
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = rememberItemInput,
-                            onValueChange = { rememberItemInput = it },
-                            placeholder = { Text("Add item to remember...", fontSize = 12.sp, color = TextMutedLavender) },
-                            singleLine = true,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("remember_item_input"),
-                            shape = RoundedCornerShape(12.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(
-                            onClick = {
-                                if (rememberItemInput.isNotBlank()) {
-                                    viewModel.addRememberItem(rememberItemInput)
-                                    rememberItemInput = ""
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = AmberUnderload),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .height(52.dp)
-                                .testTag("btn_add_remember_item")
-                        ) {
-                            Text("Add", color = Color(0xFF231600), fontWeight = FontWeight.Bold)
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    if (uiState.rememberItems.isEmpty()) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = TwilightSurfaceElevated,
-                            border = BorderStroke(1.dp, TwilightBorder),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "Your Remember Items List is empty. Add keys, groceries, bills, or reminders above.",
-                                fontSize = 12.sp,
-                                color = TextMutedLavender,
-                                modifier = Modifier.padding(14.dp)
-                            )
-                        }
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(260.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(uiState.rememberItems, key = { it.id }) { item ->
-                                Surface(
-                                    onClick = { viewModel.toggleRememberItem(item.id) },
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = TwilightSurfaceElevated,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (item.isDone) NeonEmerald.copy(alpha = 0.45f) else TwilightBorder
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("remember_item_row_${item.id}")
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Icon(
-                                                imageVector = if (item.isDone) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                                                contentDescription = if (item.isDone) "Remembered" else "Mark done",
-                                                tint = if (item.isDone) NeonEmerald else AmberUnderload,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(10.dp))
-                                            Text(
-                                                text = item.text,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = if (item.isDone) TextMutedLavender else TextWhite
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = { viewModel.deleteRememberItem(item.id) },
-                                            modifier = Modifier
-                                                .minimumInteractiveComponentSize()
-                                                .testTag("delete_remember_item_${item.id}")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.DeleteOutline,
-                                                contentDescription = "Delete ${item.text}",
-                                                tint = CoralWarning.copy(alpha = 0.85f),
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        RememberItemsDialog(
+            items = uiState.rememberItems,
+            isTwoMinuteNotifyEnabled = uiState.isRememberTwoMinuteNotifyEnabled,
+            onToggleTwoMinuteNotify = { enabled ->
+                viewModel.setRememberTwoMinuteNotifyEnabled(enabled)
+            },
+            onDismiss = { showRememberItemsDialog = false },
+            onAddItem = { text, reminderEnabled, reminderTime ->
+                viewModel.addRememberItem(text, reminderEnabled, reminderTime)
+            },
+            onToggleItemDone = { id -> viewModel.toggleRememberItem(id) },
+            onUpdateItemReminder = { id, enabled, reminderTime ->
+                viewModel.setRememberItemReminder(id, enabled, reminderTime)
+            },
+            onDeleteItem = { id -> viewModel.deleteRememberItem(id) }
+        )
     }
 }
 

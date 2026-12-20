@@ -5,10 +5,15 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.AiAssistantTracker
 import com.example.ai.ElevenLabsAgentService
 import com.example.ai.ElevenLabsAgentSummary
 import com.example.ai.GeminiMikeAssistant
+import com.example.ai.LiveSpeechRecognizerController
+import com.example.ai.MikeActionType
 import com.example.ai.MikeChatTurn
+import com.example.ai.MikePendingActionPlan
+import com.example.ai.MikeProposedAction
 import com.example.calendar.GoogleCalendarSyncService
 import com.example.calendar.GoogleCalendarSyncState
 import com.example.data.db.AscendDatabase
@@ -24,6 +29,9 @@ import com.example.data.model.ScienceStoryEntity
 import com.example.data.model.TestimonialEntity
 import com.example.data.model.UrgeSurfingLogEntity
 import com.example.data.model.UserProfileEntity
+import com.example.data.local.AdhdMealPlanEntry
+import com.example.data.local.MikePlannerManager
+import com.example.data.local.MikeScheduleBlock
 import com.example.data.local.RememberItem
 import com.example.data.local.RememberItemsManager
 import com.example.data.local.TimeActivityLog
@@ -43,6 +51,8 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -102,6 +112,9 @@ data class AscendUiState(
     val isConnectingElevenLabs: Boolean = false,
     val isMikeResponding: Boolean = false,
     val isMikeSpeaking: Boolean = false,
+    val isMikeVoiceResponsesEnabled: Boolean = true,
+    val isMikeListeningLive: Boolean = false,
+    val mikeDraftInput: String = "",
     val isRecordingAudio: Boolean = false,
     val isTranscribingAudio: Boolean = false,
     val transcribedAudioText: String? = null,
@@ -109,9 +122,13 @@ data class AscendUiState(
     val transcribedFileName: String? = null,
     val mikeStatusNote: String? = null,
     val mikeError: String? = null,
+    val mikeSchedules: List<MikeScheduleBlock> = emptyList(),
+    val mikeMealPlan: List<AdhdMealPlanEntry> = emptyList(),
+    val pendingConfirmationPlan: MikePendingActionPlan? = null,
     val appUpdateStatus: AppUpdateStatus = AppUpdateStatus.Idle,
     val fiveMinuteReminderHabitIds: Set<Long> = emptySet(),
     val rememberItems: List<RememberItem> = emptyList(),
+    val isRememberTwoMinuteNotifyEnabled: Boolean = false,
     val timeActivityLogs: List<TimeActivityLog> = emptyList()
 )
 
@@ -152,7 +169,14 @@ class AscendViewModel(application: Application) : AndroidViewModel(application) 
             val savedBlockedSites = WebsiteBlocklistManager.getBlockedWebsites(getApplication())
             val savedFiveMinIds = ReminderManager.getFiveMinuteReminderIds(getApplication())
             val savedRememberItems = RememberItemsManager.getItems(getApplication())
+            val savedRememberTwoMin = RememberItemsManager.isTwoMinuteNotifyEnabled(getApplication())
             val savedTimeLogs = TimeActivityLogManager.getLogs(getApplication())
+            val savedSchedules = MikePlannerManager.getScheduleBlocks(getApplication())
+            val savedMeals = MikePlannerManager.getMealPlan(getApplication())
+            val savedVoiceEnabled = MikePlannerManager.isVoiceResponsesEnabled(getApplication())
+            if (savedRememberTwoMin && savedRememberItems.any { !it.isDone }) {
+                reminderManager.scheduleNextTwoMinuteRememberTrigger()
+            }
             _uiState.update {
                 it.copy(
                     selectedOccupation = savedOccupation,
@@ -160,7 +184,11 @@ class AscendViewModel(application: Application) : AndroidViewModel(application) 
                     blockedWebsites = savedBlockedSites,
                     fiveMinuteReminderHabitIds = savedFiveMinIds,
                     rememberItems = savedRememberItems,
-                    timeActivityLogs = savedTimeLogs
+                    isRememberTwoMinuteNotifyEnabled = savedRememberTwoMin,
+                    timeActivityLogs = savedTimeLogs,
+                    mikeSchedules = savedSchedules,
+                    mikeMealPlan = savedMeals,
+                    isMikeVoiceResponsesEnabled = savedVoiceEnabled
                 )
             }
 
@@ -979,20 +1007,85 @@ class AscendViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // --- Remember Items List (Home Page) ---
-    fun addRememberItem(text: String) {
-        val updated = RememberItemsManager.addItem(getApplication(), text)
+    // --- Remember / Remind Items List (Home Page) ---
+    fun setRememberTwoMinuteNotifyEnabled(enabled: Boolean) {
+        if (enabled) {
+            reminderManager.enableTwoMinuteRememberItemsReminder()
+            if (_uiState.value.rememberItems.any { !it.isDone }) {
+                reminderManager.pushBeforeLeavingRememberNotifications()
+            }
+        } else {
+            reminderManager.cancelTwoMinuteRememberItemsReminder(clearToggleFlag = true)
+        }
+        _uiState.update { it.copy(isRememberTwoMinuteNotifyEnabled = enabled) }
+    }
+
+    private fun syncTwoMinuteRememberTrigger(items: List<RememberItem>) {
+        if (!_uiState.value.isRememberTwoMinuteNotifyEnabled) return
+        if (items.any { !it.isDone }) {
+            reminderManager.scheduleNextTwoMinuteRememberTrigger()
+        } else {
+            reminderManager.cancelTwoMinuteRememberItemsReminder(clearToggleFlag = false)
+        }
+    }
+
+    fun addRememberItem(
+        text: String,
+        reminderEnabled: Boolean = false,
+        reminderTime: String? = null
+    ) {
+        val updated = RememberItemsManager.addItem(
+            context = getApplication(),
+            text = text,
+            reminderEnabled = reminderEnabled,
+            reminderTime = reminderTime
+        )
+        updated.firstOrNull()?.let { created ->
+            if (created.reminderEnabled && !created.reminderTime.isNullOrBlank()) {
+                reminderManager.scheduleRememberItemNotification(created)
+            }
+        }
+        _uiState.update { it.copy(rememberItems = updated) }
+        syncTwoMinuteRememberTrigger(updated)
+    }
+
+    fun setRememberItemReminder(
+        id: String,
+        enabled: Boolean,
+        reminderTime: String?
+    ) {
+        val updated = RememberItemsManager.setItemReminder(
+            context = getApplication(),
+            id = id,
+            enabled = enabled,
+            reminderTime = reminderTime
+        )
+        val target = updated.firstOrNull { it.id == id }
+        if (target != null && target.reminderEnabled && !target.isDone && !target.reminderTime.isNullOrBlank()) {
+            reminderManager.scheduleRememberItemNotification(target)
+        } else {
+            reminderManager.cancelRememberItemNotification(id)
+        }
         _uiState.update { it.copy(rememberItems = updated) }
     }
 
     fun toggleRememberItem(id: String) {
         val updated = RememberItemsManager.toggleItem(getApplication(), id)
+        val target = updated.firstOrNull { it.id == id }
+        if (target != null && target.reminderEnabled && !target.isDone && !target.reminderTime.isNullOrBlank()) {
+            reminderManager.scheduleRememberItemNotification(target)
+        } else {
+            reminderManager.cancelRememberItemNotification(id)
+        }
         _uiState.update { it.copy(rememberItems = updated) }
+        syncTwoMinuteRememberTrigger(updated)
     }
 
     fun deleteRememberItem(id: String) {
+        reminderManager.cancelRememberItemNotification(id)
         val updated = RememberItemsManager.deleteItem(getApplication(), id)
         _uiState.update { it.copy(rememberItems = updated) }
+        syncTwoMinuteRememberTrigger(updated)
     }
 
     // --- Productivity Timer Activity Logs ---
@@ -1069,14 +1162,102 @@ class AscendViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun setMikeVoiceResponsesEnabled(enabled: Boolean) {
+        MikePlannerManager.setVoiceResponsesEnabled(getApplication(), enabled)
+        if (!enabled) {
+            ElevenLabsAgentService.stopAudioPlayback()
+        }
+        _uiState.update {
+            it.copy(
+                isMikeVoiceResponsesEnabled = enabled,
+                isMikeSpeaking = if (enabled) it.isMikeSpeaking else false,
+                mikeStatusNote = if (enabled) {
+                    "Mike voice enabled (ElevenLabs ${ElevenLabsAgentService.MIKE_VOICE_ID})"
+                } else {
+                    "Mike voice muted (text replies only)"
+                }
+            )
+        }
+    }
+
+    fun updateMikeDraftInput(text: String) {
+        _uiState.update { it.copy(mikeDraftInput = text) }
+    }
+
+    fun startLiveSpeechWithMike(autoSendWhenFinished: Boolean = true) {
+        // Interrupt Mike immediately if he is speaking so the user can give a new instruction
+        stopElevenLabsSpeech()
+
+        val app = getApplication<Application>()
+        if (!LiveSpeechRecognizerController.isAvailable(app)) {
+            startRecordingForTranscription()
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                isMikeListeningLive = true,
+                mikeError = null,
+                mikeStatusNote = "Listening live... Speak clearly to Mike"
+            )
+        }
+
+        LiveSpeechRecognizerController.startListening(
+            context = app,
+            onPartialTranscript = { partial ->
+                _uiState.update {
+                    it.copy(
+                        mikeDraftInput = partial,
+                        transcribedAudioText = partial,
+                        transcribedFileName = "Live Speech"
+                    )
+                }
+            },
+            onFinalTranscript = { finalText ->
+                _uiState.update {
+                    it.copy(
+                        isMikeListeningLive = false,
+                        mikeDraftInput = finalText,
+                        transcribedAudioText = finalText,
+                        transcribedFileName = "Live Speech",
+                        mikeStatusNote = "Transcribed live speech — edit or confirm below"
+                    )
+                }
+                if (autoSendWhenFinished && finalText.isNotBlank()) {
+                    sendMikeMessage(finalText)
+                }
+            },
+            onError = { message, shouldFallback ->
+                _uiState.update {
+                    it.copy(
+                        isMikeListeningLive = false,
+                        mikeStatusNote = message
+                    )
+                }
+                if (shouldFallback) {
+                    startRecordingForTranscription()
+                }
+            }
+        )
+    }
+
+    fun stopLiveSpeechWithMike() {
+        LiveSpeechRecognizerController.stopListening()
+        _uiState.update { it.copy(isMikeListeningLive = false) }
+    }
+
     fun startRecordingForTranscription() {
+        // Interrupt Mike immediately if speaking
+        stopElevenLabsSpeech()
+        LiveSpeechRecognizerController.cancelListening()
         val result = ElevenLabsAgentService.startMicrophoneRecording(getApplication())
         result.onSuccess {
             _uiState.update {
                 it.copy(
+                    isMikeListeningLive = false,
                     isRecordingAudio = true,
                     mikeError = null,
-                    mikeStatusNote = "Recording audio... Tap stop to transcribe"
+                    mikeStatusNote = "Recording voice note... Tap stop when finished"
                 )
             }
         }.onFailure { err ->
@@ -1106,7 +1287,7 @@ class AscendViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 isRecordingAudio = false,
                 isTranscribingAudio = true,
-                mikeStatusNote = "Transcribing recorded audio..."
+                mikeStatusNote = "Transcribing voice note with ElevenLabs Scribe..."
             )
         }
 
@@ -1121,11 +1302,12 @@ class AscendViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update {
                         it.copy(
                             isTranscribingAudio = false,
+                            mikeDraftInput = res.text,
                             transcribedAudioText = res.text,
                             transcribedLanguage = res.languageCode,
-                            transcribedFileName = "Microphone Voice Note",
+                            transcribedFileName = "Voice Note",
                             mikeStatusNote = buildString {
-                                append("Audio transcribed")
+                                append("Voice note transcribed — edit or send to Mike")
                                 if (!res.languageCode.isNullOrBlank()) {
                                     append(" (${res.languageCode.uppercase()})")
                                 }
@@ -1153,7 +1335,7 @@ class AscendViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 isTranscribingAudio = true,
-                mikeStatusNote = "Transcribing selected audio..."
+                mikeStatusNote = "Transcribing audio file with ElevenLabs Scribe..."
             )
         }
         viewModelScope.launch {
@@ -1165,11 +1347,12 @@ class AscendViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update {
                     it.copy(
                         isTranscribingAudio = false,
+                        mikeDraftInput = res.text,
                         transcribedAudioText = res.text,
                         transcribedLanguage = res.languageCode,
                         transcribedFileName = res.fileName,
                         mikeStatusNote = buildString {
-                            append("Transcribed ${res.fileName}")
+                            append("Transcribed ${res.fileName} — edit or ask Mike")
                             if (!res.languageCode.isNullOrBlank()) {
                                 append(" • ${res.languageCode.uppercase()}")
                             }
@@ -1201,19 +1384,42 @@ class AscendViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun cancelAudioRecording() {
+        LiveSpeechRecognizerController.cancelListening()
         ElevenLabsAgentService.cancelMicrophoneRecording()
-        _uiState.update { it.copy(isRecordingAudio = false) }
+        _uiState.update {
+            it.copy(
+                isMikeListeningLive = false,
+                isRecordingAudio = false
+            )
+        }
     }
 
     fun clearMikeError() {
         _uiState.update { it.copy(mikeError = null) }
     }
 
-    fun sendMikeMessage(prompt: String, autoSpeakReply: Boolean = true) {
+    fun sendMikeMessage(prompt: String, autoSpeakReply: Boolean? = null) {
         val cleanPrompt = prompt.trim()
         if (cleanPrompt.isBlank() || _uiState.value.isMikeResponding) return
 
+        // Interrupt any ongoing audio immediately so new instructions take priority
+        stopElevenLabsSpeech()
+
         val stateSnapshot = _uiState.value
+        val activePending = stateSnapshot.pendingConfirmationPlan
+        if (activePending != null) {
+            if (GeminiMikeAssistant.isVoiceConfirmCommand(cleanPrompt)) {
+                _uiState.update { it.copy(mikeDraftInput = "") }
+                confirmAndApplyPendingPlan()
+                return
+            }
+            if (GeminiMikeAssistant.isVoiceCancelCommand(cleanPrompt)) {
+                _uiState.update { it.copy(mikeDraftInput = "") }
+                dismissPendingPlan()
+                return
+            }
+        }
+
         val previousHistory = stateSnapshot.mikeMessages.map {
             MikeChatTurn(isUser = it.isUser, text = it.text)
         }
@@ -1225,51 +1431,80 @@ class AscendViewModel(application: Application) : AndroidViewModel(application) 
         )
         val streamingMsgId = UUID.randomUUID().toString()
 
-        val todayKey = LocalDate.now().toString()
-        val doneToday = stateSnapshot.allHabits.count { it.lastCompletedDate == todayKey }
+        val todayDate = LocalDate.now()
+        val todayIso = todayDate.toString()
+        val tomorrowIso = todayDate.plusDays(1).toString()
+        val doneToday = stateSnapshot.allHabits.count { it.lastCompletedDate == todayIso }
         val total = stateSnapshot.allHabits.size
         val occupationPart = stateSnapshot.selectedOccupation.takeIf { it.isNotBlank() }?.let { ", occupation=$it" }.orEmpty()
-        val habitSummary = "$doneToday/$total habits completed today$occupationPart"
+        val scheduleSummary = stateSnapshot.mikeSchedules.take(8).joinToString("; ") {
+            "${it.dateIso} ${it.startTime} ${it.title} (${it.durationMinutes}m)"
+        }
+        val mealSummary = stateSnapshot.mikeMealPlan.joinToString("; ") {
+            "${it.mealSlot} ${it.suggestedTime}: ${it.title}"
+        }
+        val habitSummary = buildString {
+            append("$doneToday/$total habits completed today$occupationPart")
+            if (scheduleSummary.isNotBlank()) append(" | Schedule: $scheduleSummary")
+            if (mealSummary.isNotBlank()) append(" | ADHD Meals: $mealSummary")
+        }
 
         _uiState.update {
             it.copy(
                 mikeMessages = it.mikeMessages + userMsg,
+                mikeDraftInput = "",
                 isMikeResponding = true,
                 mikeError = null,
-                mikeStatusNote = "Mike is responding via Gemini..."
+                mikeStatusNote = "Mike is thinking..."
             )
         }
 
+        val shouldSpeak = autoSpeakReply ?: stateSnapshot.isMikeVoiceResponsesEnabled
+
         viewModelScope.launch {
             try {
-                val result = GeminiMikeAssistant.streamChatReply(
-                    history = previousHistory,
-                    prompt = cleanPrompt,
-                    habitContextSummary = habitSummary,
-                    onPartialText = { partialText ->
-                        _uiState.update { current ->
-                            val existingIndex = current.mikeMessages.indexOfFirst { it.id == streamingMsgId }
-                            val streamMsg = MikeMessage(
-                                id = streamingMsgId,
-                                isUser = false,
-                                text = partialText,
-                                sourceLabel = "Mike • Gemini AI"
+                val (replyResult, detectedPlan) = coroutineScope {
+                    val planDeferred = async {
+                        runCatching {
+                            GeminiMikeAssistant.detectActionPlan(
+                                userMessage = cleanPrompt,
+                                todayIso = todayIso,
+                                tomorrowIso = tomorrowIso,
+                                existingScheduleSummary = scheduleSummary,
+                                existingMealPlanSummary = mealSummary
                             )
-                            val updatedMessages = if (existingIndex >= 0) {
-                                current.mikeMessages.toMutableList().apply { set(existingIndex, streamMsg) }
-                            } else {
-                                current.mikeMessages + streamMsg
-                            }
-                            current.copy(mikeMessages = updatedMessages)
-                        }
+                        }.getOrNull()
                     }
-                )
+                    val chatReply = GeminiMikeAssistant.streamChatReply(
+                        history = previousHistory,
+                        prompt = cleanPrompt,
+                        habitContextSummary = habitSummary,
+                        onPartialText = { partialText ->
+                            _uiState.update { current ->
+                                val existingIndex = current.mikeMessages.indexOfFirst { it.id == streamingMsgId }
+                                val streamMsg = MikeMessage(
+                                    id = streamingMsgId,
+                                    isUser = false,
+                                    text = partialText,
+                                    sourceLabel = "Mike • Gemini AI"
+                                )
+                                val updatedMessages = if (existingIndex >= 0) {
+                                    current.mikeMessages.toMutableList().apply { set(existingIndex, streamMsg) }
+                                } else {
+                                    current.mikeMessages + streamMsg
+                                }
+                                current.copy(mikeMessages = updatedMessages)
+                            }
+                        }
+                    )
+                    chatReply to planDeferred.await()
+                }
 
                 val finalMsg = MikeMessage(
                     id = streamingMsgId,
                     isUser = false,
-                    text = result.replyText,
-                    sourceLabel = "Mike • ${result.modelName}"
+                    text = replyResult.replyText,
+                    sourceLabel = "Mike • ${replyResult.modelName}"
                 )
                 _uiState.update { current ->
                     val existingIndex = current.mikeMessages.indexOfFirst { it.id == streamingMsgId }
@@ -1282,12 +1517,17 @@ class AscendViewModel(application: Application) : AndroidViewModel(application) 
                         mikeMessages = updatedMessages,
                         isMikeResponding = false,
                         mikeError = null,
-                        mikeStatusNote = "Powered by Gemini (${result.modelName})"
+                        pendingConfirmationPlan = detectedPlan ?: current.pendingConfirmationPlan,
+                        mikeStatusNote = if (detectedPlan != null) {
+                            "Plan detected — confirm below before saving"
+                        } else {
+                            "Powered by Gemini (${replyResult.modelName})"
+                        }
                     )
                 }
 
-                if (autoSpeakReply && ElevenLabsAgentService.isElevenLabsConfigured()) {
-                    speakWithElevenLabs(result.replyText)
+                if (shouldSpeak && ElevenLabsAgentService.isElevenLabsConfigured()) {
+                    speakWithElevenLabs(replyResult.replyText)
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e("AscendViewModel", "Mike Gemini stream timed out", e)
@@ -1313,15 +1553,255 @@ class AscendViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun toggleProposedActionSelection(actionId: String) {
+        _uiState.update { state ->
+            val plan = state.pendingConfirmationPlan ?: return@update state
+            val updated = plan.actions.map { action ->
+                if (action.id == actionId) action.copy(isSelected = !action.isSelected) else action
+            }
+            state.copy(pendingConfirmationPlan = plan.copy(actions = updated))
+        }
+    }
+
+    fun updateProposedAction(
+        actionId: String,
+        title: String,
+        dateIso: String,
+        startTime: String,
+        durationMinutes: Int
+    ) {
+        _uiState.update { state ->
+            val plan = state.pendingConfirmationPlan ?: return@update state
+            val updated = plan.actions.map { action ->
+                if (action.id == actionId) {
+                    action.copy(
+                        title = title,
+                        dateIso = dateIso,
+                        startTime = startTime,
+                        durationMinutes = durationMinutes.coerceIn(5, 720)
+                    )
+                } else {
+                    action
+                }
+            }
+            state.copy(pendingConfirmationPlan = plan.copy(actions = updated))
+        }
+    }
+
+    fun dismissPendingPlan() {
+        val hadPlan = _uiState.value.pendingConfirmationPlan != null
+        _uiState.update {
+            it.copy(
+                pendingConfirmationPlan = null,
+                mikeStatusNote = if (hadPlan) "Proposed changes cancelled." else it.mikeStatusNote
+            )
+        }
+    }
+
+    fun confirmAndApplyPendingPlan() {
+        val plan = _uiState.value.pendingConfirmationPlan ?: return
+        val selectedActions = plan.actions.filter { it.isSelected }
+        if (selectedActions.isEmpty()) {
+            dismissPendingPlan()
+            return
+        }
+
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val appliedDescriptions = mutableListOf<String>()
+            val newScheduleBlocks = mutableListOf<MikeScheduleBlock>()
+
+            selectedActions.forEach { action ->
+                when (action.type) {
+                    MikeActionType.CREATE_SCHEDULE -> {
+                        val block = MikeScheduleBlock(
+                            title = action.title,
+                            dateIso = action.dateIso.ifBlank { LocalDate.now().toString() },
+                            startTime = action.startTime.ifBlank { "09:00" },
+                            durationMinutes = action.durationMinutes.coerceAtLeast(5),
+                            category = action.category.ifBlank { "Focus" }
+                        )
+                        newScheduleBlocks.add(block)
+                        appliedDescriptions.add("Scheduled ${block.title} on ${block.dateIso} at ${block.startTime} (${block.durationMinutes}m)")
+                    }
+                    MikeActionType.UPDATE_SCHEDULE -> {
+                        val target = action.targetTitle.ifBlank { action.title }
+                        MikePlannerManager.updateScheduleBlock(
+                            context = app,
+                            targetIdOrTitle = target,
+                            newTitle = action.title.takeIf { it.isNotBlank() && it != action.targetTitle },
+                            newDateIso = action.dateIso.takeIf { it.isNotBlank() },
+                            newStartTime = action.startTime.takeIf { it.isNotBlank() },
+                            newDurationMinutes = action.durationMinutes.takeIf { it > 0 }
+                        )
+                        appliedDescriptions.add("Updated schedule: $target")
+                    }
+                    MikeActionType.DELETE_SCHEDULE -> {
+                        val target = action.targetTitle.ifBlank { action.title }
+                        MikePlannerManager.deleteScheduleBlock(
+                            context = app,
+                            idOrTitle = target,
+                            dateIso = action.dateIso.takeIf { it.isNotBlank() }
+                        )
+                        appliedDescriptions.add("Removed schedule: $target")
+                    }
+                    MikeActionType.ADD_REMINDER -> {
+                        val timeParts = action.startTime.split(":")
+                        val hour = timeParts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 9
+                        val min = timeParts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
+                        val timeStr = String.format(Locale.US, "%02d:%02d", hour, min)
+                        val workHabit = HabitEntity(
+                            title = action.title,
+                            description = "Mike AI Reminder",
+                            type = HabitType.GOOD,
+                            category = HabitCategory.PRODUCTIVITY,
+                            reminderTime = timeStr,
+                            reminderEnabled = true,
+                            xpReward = 45
+                        )
+                        val newId = repository.insertHabit(workHabit)
+                        reminderManager.scheduleHabitAlarm(newId, action.title, timeStr)
+                        if (action.repeatingFiveMinutes) {
+                            reminderManager.enableFiveMinuteTaskReminder(newId, action.title)
+                        }
+                        appliedDescriptions.add("Added reminder \"${action.title}\" at $timeStr")
+                    }
+                    MikeActionType.UPDATE_MEAL_PLAN -> {
+                        val slot = action.mealSlot.ifBlank { "Meal" }
+                        MikePlannerManager.upsertMealSlot(
+                            context = app,
+                            mealSlot = slot,
+                            title = action.title,
+                            nutritionNote = action.nutritionNote.ifBlank { "Steady ADHD nutrition support." },
+                            suggestedTime = action.startTime.takeIf { it.isNotBlank() }
+                        )
+                        appliedDescriptions.add("Updated $slot to ${action.title}")
+                    }
+                    MikeActionType.ADD_WORK_TASK -> {
+                        addWorkTask(action.title, action.startTime.ifBlank { "09:00" })
+                        appliedDescriptions.add("Added Work Task: ${action.title}")
+                    }
+                    MikeActionType.ADD_HOME_TASK -> {
+                        addHomeTask(action.title, action.startTime.ifBlank { "08:30" })
+                        appliedDescriptions.add("Added Home Task: ${action.title}")
+                    }
+                    MikeActionType.ADD_REMEMBER_ITEM -> {
+                        addRememberItem(action.title)
+                        appliedDescriptions.add("Added to Remember Items: ${action.title}")
+                    }
+                    MikeActionType.BLOCK_WEBSITE -> {
+                        addBlockedWebsite(action.title)
+                        appliedDescriptions.add("Blocked website: ${action.title}")
+                    }
+                }
+            }
+
+            if (newScheduleBlocks.isNotEmpty()) {
+                MikePlannerManager.addScheduleBlocks(app, newScheduleBlocks)
+            }
+
+            val updatedSchedules = MikePlannerManager.getScheduleBlocks(app)
+            val updatedMeals = MikePlannerManager.getMealPlan(app)
+            val updatedFiveMin = ReminderManager.getFiveMinuteReminderIds(app)
+            val summaryText = "Confirmed and saved: ${appliedDescriptions.joinToString("; ")}."
+
+            val confirmMsg = MikeMessage(
+                id = UUID.randomUUID().toString(),
+                isUser = false,
+                text = summaryText,
+                sourceLabel = "Mike • Saved"
+            )
+
+            _uiState.update {
+                it.copy(
+                    mikeSchedules = updatedSchedules,
+                    mikeMealPlan = updatedMeals,
+                    fiveMinuteReminderHabitIds = updatedFiveMin,
+                    pendingConfirmationPlan = null,
+                    mikeMessages = it.mikeMessages + confirmMsg,
+                    mikeStatusNote = "All confirmed changes saved"
+                )
+            }
+
+            if (_uiState.value.isMikeVoiceResponsesEnabled && ElevenLabsAgentService.isElevenLabsConfigured()) {
+                speakWithElevenLabs(summaryText)
+            }
+        }
+    }
+
+    fun toggleScheduleBlockCompleted(blockId: String) {
+        val updated = MikePlannerManager.toggleScheduleCompleted(getApplication(), blockId)
+        _uiState.update { it.copy(mikeSchedules = updated) }
+    }
+
+    fun deleteScheduleBlockById(blockId: String) {
+        val updated = MikePlannerManager.deleteScheduleBlock(getApplication(), blockId)
+        _uiState.update { it.copy(mikeSchedules = updated) }
+    }
+
+    fun readScheduleAloud() {
+        val text = MikePlannerManager.buildSpokenScheduleSummary(_uiState.value.mikeSchedules)
+        speakMikeCustomText(text, sourceLabel = "Mike • Schedule Briefing")
+    }
+
+    fun readMealPlanAloud() {
+        val text = MikePlannerManager.buildSpokenMealPlanSummary(_uiState.value.mikeMealPlan)
+        speakMikeCustomText(text, sourceLabel = "Mike • ADHD Nutrition Briefing")
+    }
+
+    fun readRemindersAloud() {
+        val tasksWithReminders = _uiState.value.goodHabits.filter { it.reminderEnabled }
+        val text = if (tasksWithReminders.isEmpty()) {
+            "You have no active task reminders scheduled right now."
+        } else {
+            val listText = tasksWithReminders.take(6).joinToString(", ") {
+                "${it.title} at ${it.reminderTime ?: "09:00"}"
+            }
+            "Here are your active reminders: $listText. Stay steady on your next small step."
+        }
+        speakMikeCustomText(text, sourceLabel = "Mike • Reminders Briefing")
+    }
+
+    fun readMotivationAloud() {
+        val msg = AiAssistantTracker.getRandomUpliftingMessage()
+        val text = "${msg.title.replace(Regex("[^\\p{L}\\p{N}\\p{P}\\s]"), "")}. ${msg.message}"
+        speakMikeCustomText(text, sourceLabel = "Mike • Motivation")
+    }
+
+    private fun speakMikeCustomText(text: String, sourceLabel: String) {
+        stopElevenLabsSpeech()
+        val msg = MikeMessage(
+            id = UUID.randomUUID().toString(),
+            isUser = false,
+            text = text,
+            sourceLabel = sourceLabel
+        )
+        _uiState.update {
+            it.copy(
+                mikeMessages = it.mikeMessages + msg,
+                mikeError = null
+            )
+        }
+        if (_uiState.value.isMikeVoiceResponsesEnabled && ElevenLabsAgentService.isElevenLabsConfigured()) {
+            speakWithElevenLabs(text)
+        }
+    }
+
     fun speakWithElevenLabs(text: String) {
         val cleanText = text.trim()
         if (cleanText.isBlank()) return
 
-        _uiState.update { it.copy(isMikeSpeaking = true, mikeStatusNote = "Synthesizing voice...") }
+        _uiState.update {
+            it.copy(
+                isMikeSpeaking = true,
+                mikeStatusNote = "Speaking via ElevenLabs (${ElevenLabsAgentService.MIKE_VOICE_ID})..."
+            )
+        }
         viewModelScope.launch {
             val result = ElevenLabsAgentService.speakTextWithElevenLabs(
                 context = getApplication(),
                 text = cleanText,
+                voiceId = ElevenLabsAgentService.MIKE_VOICE_ID,
                 onPlaybackFinished = {
                     _uiState.update { it.copy(isMikeSpeaking = false) }
                 }
@@ -1332,7 +1812,7 @@ class AscendViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update {
                     it.copy(
                         isMikeSpeaking = false,
-                        mikeStatusNote = err.localizedMessage ?: "Unable to play voice"
+                        mikeStatusNote = err.localizedMessage ?: "Unable to play Mike's voice"
                     )
                 }
             }
@@ -1396,6 +1876,7 @@ class AscendViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        LiveSpeechRecognizerController.cancelListening()
         ElevenLabsAgentService.stopAudioPlayback()
         ElevenLabsAgentService.cancelMicrophoneRecording()
     }

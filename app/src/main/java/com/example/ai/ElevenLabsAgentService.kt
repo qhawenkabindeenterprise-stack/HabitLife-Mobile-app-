@@ -71,9 +71,18 @@ data class ElevenLabsVoicesResponse(
 )
 
 @JsonClass(generateAdapter = true)
+data class ElevenLabsVoiceSettings(
+    val stability: Double = 0.50,
+    @param:Json(name = "similarity_boost") val similarityBoost: Double = 0.78,
+    val style: Double = 0.15,
+    @param:Json(name = "use_speaker_boost") val useSpeakerBoost: Boolean = true
+)
+
+@JsonClass(generateAdapter = true)
 data class ElevenLabsTtsRequest(
     val text: String,
-    @param:Json(name = "model_id") val modelId: String = "eleven_flash_v2_5"
+    @param:Json(name = "model_id") val modelId: String = "eleven_flash_v2_5",
+    @param:Json(name = "voice_settings") val voiceSettings: ElevenLabsVoiceSettings = ElevenLabsVoiceSettings()
 )
 
 @JsonClass(generateAdapter = true)
@@ -199,7 +208,7 @@ object ElevenLabsAgentService {
     private const val TAG = "ElevenLabsAgentService"
     private const val BASE_URL = "https://api.elevenlabs.io/"
     private const val PLACEHOLDER_KEY = "MY_ELEVENLABS_API_KEY"
-    private const val DEFAULT_FALLBACK_VOICE_ID = "EXAVITQu4vr4xnSDxMaL"
+    const val MIKE_VOICE_ID = "r8TufvmR3IABF89eoRij"
     private const val STT_MODEL_ID = "scribe_v1"
     private const val WS_RESPONSE_TIMEOUT_MS = 12_000L
 
@@ -207,7 +216,7 @@ object ElevenLabsAgentService {
     private var cachedAgent: ElevenLabsAgentSummary? = null
 
     @Volatile
-    private var cachedVoiceId: String? = null
+    private var cachedVoiceId: String? = MIKE_VOICE_ID
 
     @Volatile
     private var activeMediaPlayer: MediaPlayer? = null
@@ -716,50 +725,58 @@ object ElevenLabsAgentService {
         }
     }
 
+    internal fun formatTextForNaturalSpeech(rawText: String): String {
+        return rawText
+            .replace(Regex("\\*\\*|__|`"), "")
+            .replace(Regex("^#{1,6}\\s*", RegexOption.MULTILINE), "")
+            .replace(Regex("^\\s*[-*•]\\s+", RegexOption.MULTILINE), "... ")
+            .replace(Regex("\\s*\\n+\\s*"), "... ")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+            .take(2400)
+    }
+
     /**
      * Synthesizes speech using ElevenLabs TTS (`POST v1/text-to-speech/{voice_id}`)
-     * and plays it via MediaPlayer on the device.
+     * locked to Mike's consistent voice identity (`MIKE_VOICE_ID = r8TufvmR3IABF89eoRij`).
      */
     suspend fun speakTextWithElevenLabs(
         context: Context,
         text: String,
+        voiceId: String = MIKE_VOICE_ID,
         apiKey: String = BuildConfig.ELEVENLABS_API_KEY,
         onPlaybackFinished: () -> Unit = {}
     ): Result<String> = withContext(Dispatchers.IO) {
-        val cleanText = text.trim()
+        val spokenText = formatTextForNaturalSpeech(text)
         val cleanKey = apiKey.trim()
-        if (cleanText.isEmpty()) {
+        if (spokenText.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("No text to speak."))
         }
         if (!isElevenLabsConfigured(cleanKey)) {
             return@withContext Result.failure(
-                IllegalStateException("Configure ELEVENLABS_API_KEY in the Secrets panel in AI Studio to enable voice playback.")
+                IllegalStateException("Configure ELEVENLABS_API_KEY in the Secrets panel in AI Studio to enable Mike's voice.")
             )
         }
 
+        val resolvedVoiceId = voiceId.trim().ifBlank { MIKE_VOICE_ID }
         try {
-            val voiceId = cachedVoiceId ?: run {
-                val resolved = try {
-                    apiService.listVoices(cleanKey)
-                        .voices
-                        .firstOrNull { it.voiceId.isNotBlank() }
-                        ?.voiceId
-                } catch (_: Exception) {
-                    null
-                } ?: DEFAULT_FALLBACK_VOICE_ID
-                cachedVoiceId = resolved
-                resolved
-            }
-
             val audioBody = apiService.textToSpeech(
                 apiKey = cleanKey,
-                voiceId = voiceId,
-                request = ElevenLabsTtsRequest(text = cleanText.take(1200))
+                voiceId = resolvedVoiceId,
+                request = ElevenLabsTtsRequest(
+                    text = spokenText,
+                    voiceSettings = ElevenLabsVoiceSettings(
+                        stability = 0.50,
+                        similarityBoost = 0.78,
+                        style = 0.15,
+                        useSpeakerBoost = true
+                    )
+                )
             )
 
             stopAudioPlayback()
 
-            val tempFile = File.createTempFile("elevenlabs_coach_", ".mp3", context.cacheDir)
+            val tempFile = File.createTempFile("mike_tts_", ".mp3", context.cacheDir)
             audioBody.byteStream().use { input ->
                 tempFile.outputStream().use { output ->
                     input.copyTo(output)
@@ -771,7 +788,7 @@ object ElevenLabsAgentService {
                     setAudioAttributes(
                         AudioAttributes.Builder()
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
                             .build()
                     )
                     setDataSource(tempFile.absolutePath)
@@ -791,7 +808,7 @@ object ElevenLabsAgentService {
                 activeTempAudioFile = tempFile
             }
 
-            Result.success("Playing via ElevenLabs Voice")
+            Result.success("Mike speaking (ElevenLabs Voice $resolvedVoiceId)")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

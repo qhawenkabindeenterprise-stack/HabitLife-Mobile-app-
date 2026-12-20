@@ -437,4 +437,211 @@ class ExampleRobolectricTest {
     assertTrue((totals[com.example.data.local.TimeLogCategory.IDLE] ?: 0) >= 300)
     assertTrue((totals[com.example.data.local.TimeLogCategory.SLEEP] ?: 0) >= 28800)
   }
+
+  @Test
+  fun verifyMikePlannerSchedulesMealsAndVoiceTogglePersistence() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+
+    // Voice toggle defaults ON and persists updates
+    assertTrue(com.example.data.local.MikePlannerManager.isVoiceResponsesEnabled(context))
+    com.example.data.local.MikePlannerManager.setVoiceResponsesEnabled(context, false)
+    assertFalse(com.example.data.local.MikePlannerManager.isVoiceResponsesEnabled(context))
+    com.example.data.local.MikePlannerManager.setVoiceResponsesEnabled(context, true)
+    assertTrue(com.example.data.local.MikePlannerManager.isVoiceResponsesEnabled(context))
+
+    val tomorrow = "2026-12-12"
+    val added = com.example.data.local.MikePlannerManager.addScheduleBlocks(
+      context,
+      listOf(
+        com.example.data.local.MikeScheduleBlock(
+          title = "Study Mathematics",
+          dateIso = tomorrow,
+          startTime = "09:00",
+          durationMinutes = 120,
+          category = "Study"
+        ),
+        com.example.data.local.MikeScheduleBlock(
+          title = "Exercise",
+          dateIso = tomorrow,
+          startTime = "11:00",
+          durationMinutes = 30,
+          category = "Fitness"
+        )
+      )
+    )
+    assertEquals(2, added.size)
+
+    val updated = com.example.data.local.MikePlannerManager.updateScheduleBlock(
+      context = context,
+      targetIdOrTitle = "Exercise",
+      newDurationMinutes = 45
+    )
+    assertEquals(45, updated.first { it.title == "Exercise" }.durationMinutes)
+
+    val spokenSchedule = com.example.data.local.MikePlannerManager.buildSpokenScheduleSummary(
+      blocks = updated,
+      todayIso = "2026-12-11",
+      tomorrowIso = tomorrow
+    )
+    assertTrue(spokenSchedule.contains("Tomorrow's schedule"))
+    assertTrue(spokenSchedule.contains("Study Mathematics"))
+    assertTrue(spokenSchedule.contains("2 hours"))
+
+    val toggled = com.example.data.local.MikePlannerManager.toggleScheduleCompleted(
+      context,
+      updated.first { it.title == "Exercise" }.id
+    )
+    assertTrue(toggled.first { it.title == "Exercise" }.isCompleted)
+
+    val afterDelete = com.example.data.local.MikePlannerManager.deleteScheduleBlock(
+      context = context,
+      idOrTitle = "Exercise"
+    )
+    assertEquals(1, afterDelete.size)
+
+    // Meal plan defaults and slot upsert
+    val defaults = com.example.data.local.MikePlannerManager.getMealPlan(context)
+    assertEquals(4, defaults.size)
+
+    val updatedMeals = com.example.data.local.MikePlannerManager.upsertMealSlot(
+      context = context,
+      mealSlot = "Breakfast",
+      title = "Eggs, avocado, and berries",
+      nutritionNote = "Protein + healthy fats for dopamine support"
+    )
+    assertEquals("Eggs, avocado, and berries", updatedMeals.first { it.mealSlot == "Breakfast" }.title)
+
+    val spokenMeals = com.example.data.local.MikePlannerManager.buildSpokenMealPlanSummary(updatedMeals)
+    assertTrue(spokenMeals.contains("Eggs, avocado, and berries"))
+  }
+
+  @Test
+  fun verifyMikeActionPlanParsingForTomorrowSchedule() {
+    val tomorrow = "2026-12-12"
+    val json = """
+      {
+        "hasActions": true,
+        "summary": "Add 3 schedule blocks for tomorrow?",
+        "actions": [
+          {
+            "actionType": "CREATE_SCHEDULE",
+            "title": "Study Mathematics",
+            "dateIso": "$tomorrow",
+            "durationMinutes": 120,
+            "category": "Study"
+          },
+          {
+            "actionType": "CREATE_SCHEDULE",
+            "title": "Exercise",
+            "dateIso": "$tomorrow",
+            "durationMinutes": 30,
+            "category": "Fitness"
+          },
+          {
+            "actionType": "CREATE_SCHEDULE",
+            "title": "Work on Business",
+            "dateIso": "$tomorrow",
+            "durationMinutes": 60,
+            "category": "Business"
+          }
+        ]
+      }
+    """.trimIndent()
+
+    val plan = com.example.ai.GeminiMikeAssistant.parseActionPlanJson(
+      rawJson = json,
+      sourceTranscript = "Mike, create a schedule for tomorrow. I need to study mathematics for two hours, exercise for 30 minutes and work on my business.",
+      defaultDateIso = "2026-12-11"
+    )
+
+    assertNotNull(plan)
+    assertEquals(3, plan!!.actions.size)
+    assertEquals(com.example.ai.MikeActionType.CREATE_SCHEDULE, plan.actions[0].type)
+    assertEquals("Study Mathematics", plan.actions[0].title)
+    assertEquals(tomorrow, plan.actions[0].dateIso)
+    assertEquals("09:00", plan.actions[0].startTime)
+    assertEquals(120, plan.actions[0].durationMinutes)
+
+    assertEquals("Exercise", plan.actions[1].title)
+    assertEquals("11:00", plan.actions[1].startTime)
+    assertEquals(30, plan.actions[1].durationMinutes)
+
+    assertEquals("Work on Business", plan.actions[2].title)
+    assertEquals("11:30", plan.actions[2].startTime)
+    assertEquals(60, plan.actions[2].durationMinutes)
+  }
+
+  @Test
+  fun verifyRememberItemCustomTimeNotificationPersistenceAndScheduling() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val added = com.example.data.local.RememberItemsManager.addItem(
+      context = context,
+      text = "Take afternoon supplements",
+      reminderEnabled = true,
+      reminderTime = "16:20"
+    )
+    val created = added.first { it.text == "Take afternoon supplements" }
+    assertTrue(created.reminderEnabled)
+    assertEquals("16:20", created.reminderTime)
+
+    val reminderManager = com.example.reminder.ReminderManager(context)
+    val scheduledTrigger = reminderManager.scheduleRememberItemNotification(created)
+    assertNotNull(scheduledTrigger)
+
+    // Updating the custom notification time persists and reschedules cleanly
+    val editedList = com.example.data.local.RememberItemsManager.setItemReminder(
+      context = context,
+      id = created.id,
+      enabled = true,
+      reminderTime = "19:45"
+    )
+    val editedItem = editedList.first { it.id == created.id }
+    assertEquals("19:45", editedItem.reminderTime)
+    assertTrue(editedItem.reminderEnabled)
+    assertNotNull(reminderManager.scheduleRememberItemNotification(editedItem))
+
+    // Marking item done causes notification scheduler to cancel rather than schedule
+    val doneList = com.example.data.local.RememberItemsManager.toggleItem(context, created.id)
+    val doneItem = doneList.first { it.id == created.id }
+    assertTrue(doneItem.isDone)
+    assertEquals(null, reminderManager.scheduleRememberItemNotification(doneItem))
+
+    com.example.data.local.RememberItemsManager.deleteItem(context, created.id)
+  }
+
+  @Test
+  fun verifyRememberItemsTwoMinuteBeforeLeavingNotifications() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.data.local.RememberItemsManager.getItems(context).forEach {
+      com.example.data.local.RememberItemsManager.deleteItem(context, it.id)
+    }
+
+    assertFalse(com.example.data.local.RememberItemsManager.isTwoMinuteNotifyEnabled(context))
+    com.example.data.local.RememberItemsManager.addItem(context, "House Keys")
+    val withWallet = com.example.data.local.RememberItemsManager.addItem(context, "Wallet")
+    val keysId = withWallet.first { it.text == "House Keys" }.id
+    val walletId = withWallet.first { it.text == "Wallet" }.id
+
+    val reminderManager = com.example.reminder.ReminderManager(context)
+    reminderManager.enableTwoMinuteRememberItemsReminder()
+    assertTrue(com.example.data.local.RememberItemsManager.isTwoMinuteNotifyEnabled(context))
+
+    // Pushes notifications for both unchecked items before leaving the house
+    assertEquals(2, reminderManager.pushBeforeLeavingRememberNotifications())
+    assertTrue(reminderManager.scheduleNextTwoMinuteRememberTrigger())
+
+    // Checking off one item reduces pushed notifications to 1
+    com.example.data.local.RememberItemsManager.toggleItem(context, keysId)
+    assertEquals(1, reminderManager.pushBeforeLeavingRememberNotifications())
+
+    // Checking off remaining item pauses loop (0 notifications)
+    com.example.data.local.RememberItemsManager.toggleItem(context, walletId)
+    assertEquals(0, reminderManager.pushBeforeLeavingRememberNotifications())
+    assertFalse(reminderManager.scheduleNextTwoMinuteRememberTrigger())
+
+    reminderManager.cancelTwoMinuteRememberItemsReminder()
+    assertFalse(com.example.data.local.RememberItemsManager.isTwoMinuteNotifyEnabled(context))
+    com.example.data.local.RememberItemsManager.deleteItem(context, keysId)
+    com.example.data.local.RememberItemsManager.deleteItem(context, walletId)
+  }
 }

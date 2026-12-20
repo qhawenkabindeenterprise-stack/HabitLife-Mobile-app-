@@ -10,6 +10,8 @@ import android.os.Build
 import android.provider.AlarmClock
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
+import com.example.data.local.RememberItem
+import com.example.data.local.RememberItemsManager
 import java.util.Calendar
 import java.util.Locale
 
@@ -219,6 +221,155 @@ class ReminderManager(private val context: Context) {
         )
     }
 
+    /**
+     * Schedules a notification for a Remember/Remind item at its user-selected custom time ("HH:mm").
+     */
+    fun scheduleRememberItemNotification(
+        item: RememberItem,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Long? {
+        if (!item.reminderEnabled || item.isDone) {
+            cancelRememberItemNotification(item.id)
+            return null
+        }
+        val triggerAtMillis = computeNextTriggerMillis(
+            timeString = item.reminderTime,
+            nowMillis = nowMillis
+        ) ?: return null
+
+        val requestCode = rememberItemRequestCode(item.id)
+        val displayTime = RememberItemsManager.formatTimeDisplay(item.reminderTime)
+        val intent = Intent(context, AlarmReceiver::class.java).apply {
+            putExtra(AlarmReceiver.EXTRA_TITLE, "Remind Item: ${item.text}")
+            putExtra(
+                AlarmReceiver.EXTRA_MESSAGE,
+                "Don't forget: ${item.text} (Notification set for $displayTime)"
+            )
+            putExtra(AlarmReceiver.EXTRA_ID, requestCode)
+            putExtra(AlarmReceiver.EXTRA_REMEMBER_ITEM_ID, item.id)
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        scheduleAlarmCompat(triggerAtMillis, pendingIntent)
+        return triggerAtMillis
+    }
+
+    fun cancelRememberItemNotification(itemId: String) {
+        val requestCode = rememberItemRequestCode(itemId)
+        val intent = Intent(context, AlarmReceiver::class.java)
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        alarmManager.cancel(pendingIntent)
+        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        notificationManager.cancel(requestCode)
+        notificationManager.cancel(rememberTwoMinuteItemNotificationId(itemId))
+    }
+
+    /**
+     * Enables the "Notify every 2 minutes" reminder loop on Remember Items so a notification
+     * is pushed for every unchecked item that needs to be taken before leaving the house.
+     */
+    fun enableTwoMinuteRememberItemsReminder(nowMillis: Long = System.currentTimeMillis()) {
+        RememberItemsManager.setTwoMinuteNotifyEnabled(context, true)
+        val pendingItems = RememberItemsManager.getItems(context).filter { !it.isDone }
+        if (pendingItems.isNotEmpty()) {
+            scheduleNextTwoMinuteRememberTrigger(triggerAtMillis = nowMillis + TWO_MINUTES_MILLIS)
+        }
+    }
+
+    fun scheduleNextTwoMinuteRememberTrigger(
+        triggerAtMillis: Long = System.currentTimeMillis() + TWO_MINUTES_MILLIS
+    ): Boolean {
+        if (!RememberItemsManager.isTwoMinuteNotifyEnabled(context)) return false
+        val pendingItems = RememberItemsManager.getItems(context).filter { !it.isDone }
+        if (pendingItems.isEmpty()) return false
+
+        val intent = Intent(context, AlarmReceiver::class.java).apply {
+            putExtra(AlarmReceiver.EXTRA_REMEMBER_TWO_MIN_LOOP, true)
+            putExtra(AlarmReceiver.EXTRA_ID, REMEMBER_TWO_MIN_REQUEST_CODE)
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            REMEMBER_TWO_MIN_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return scheduleAlarmCompat(triggerAtMillis, pendingIntent)
+    }
+
+    fun cancelTwoMinuteRememberItemsReminder(clearToggleFlag: Boolean = true) {
+        if (clearToggleFlag) {
+            RememberItemsManager.setTwoMinuteNotifyEnabled(context, false)
+        }
+        val intent = Intent(context, AlarmReceiver::class.java)
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            REMEMBER_TWO_MIN_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        alarmManager.cancel(pendingIntent)
+
+        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        RememberItemsManager.getItems(context).forEach { item ->
+            notificationManager.cancel(rememberTwoMinuteItemNotificationId(item.id))
+        }
+    }
+
+    fun pushBeforeLeavingRememberNotifications(): Int {
+        val pendingItems = RememberItemsManager.getItems(context).filter { !it.isDone }
+        if (pendingItems.isEmpty()) return 0
+
+        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                AlarmReceiver.CHANNEL_ID,
+                "Habit Life Routine Alarms",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Daily habit check-ins, 5-minute task reminders, and leave-home item alerts"
+                enableVibration(true)
+            }
+            notificationManager.createNotificationChannel(channel)
+        }
+
+        val openAppIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+        }
+        pendingItems.forEach { item ->
+            val notifyId = rememberTwoMinuteItemNotificationId(item.id)
+            val contentIntent = PendingIntent.getActivity(
+                context,
+                notifyId,
+                openAppIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notification = NotificationCompat.Builder(context, AlarmReceiver.CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("Before Leaving: ${item.text}")
+                .setContentText("Don't forget \"${item.text}\" before leaving the house (2-min reminder).")
+                .setStyle(
+                    NotificationCompat.BigTextStyle()
+                        .bigText("Take \"${item.text}\" with you before leaving the house. Open Remember Items to mark it taken.")
+                )
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(contentIntent)
+                .setAutoCancel(true)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .build()
+            notificationManager.notify(notifyId, notification)
+        }
+        return pendingItems.size
+    }
+
     private fun scheduleAlarmCompat(triggerAtMillis: Long, pendingIntent: PendingIntent): Boolean {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -283,10 +434,14 @@ class ReminderManager(private val context: Context) {
 
     companion object {
         const val FIVE_MINUTES_MILLIS = 5 * 60 * 1000L
+        const val TWO_MINUTES_MILLIS = 2 * 60 * 1000L
         private const val PREFS_FIVE_MIN = "habit_5min_reminders"
         private const val KEY_ACTIVE_5MIN_IDS = "active_5min_habit_ids"
         private const val KEY_TASK_TITLE_PREFIX = "task_title_"
         private const val FIVE_MIN_REQUEST_OFFSET = 50_000
+        private const val REMEMBER_ITEM_REQUEST_OFFSET = 70_000
+        private const val REMEMBER_TWO_MIN_ITEM_NOTIFY_OFFSET = 75_000
+        private const val REMEMBER_TWO_MIN_REQUEST_CODE = 79_999
         private const val TIMER_ALARM_REQUEST_CODE = 88_001
 
         private fun fiveMinutePrefs(context: Context) =
@@ -294,6 +449,30 @@ class ReminderManager(private val context: Context) {
 
         fun fiveMinuteRequestCode(habitId: Long): Int =
             FIVE_MIN_REQUEST_OFFSET + (habitId.toInt() and 0x7FFF)
+
+        fun rememberItemRequestCode(itemId: String): Int =
+            REMEMBER_ITEM_REQUEST_OFFSET + (itemId.hashCode() and 0x7FFF)
+
+        fun rememberTwoMinuteItemNotificationId(itemId: String): Int =
+            REMEMBER_TWO_MIN_ITEM_NOTIFY_OFFSET + (itemId.hashCode() and 0x0FFF)
+
+        fun computeNextTriggerMillis(
+            timeString: String?,
+            nowMillis: Long = System.currentTimeMillis()
+        ): Long? {
+            val (hour, minute) = RememberItemsManager.parseTimePair(timeString) ?: return null
+            val calendar = Calendar.getInstance().apply {
+                timeInMillis = nowMillis
+                set(Calendar.HOUR_OF_DAY, hour)
+                set(Calendar.MINUTE, minute)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+                if (timeInMillis <= nowMillis) {
+                    add(Calendar.DAY_OF_YEAR, 1)
+                }
+            }
+            return calendar.timeInMillis
+        }
 
         fun getFiveMinuteReminderIds(context: Context): Set<Long> {
             val raw = fiveMinutePrefs(context).getStringSet(KEY_ACTIVE_5MIN_IDS, emptySet()) ?: emptySet()

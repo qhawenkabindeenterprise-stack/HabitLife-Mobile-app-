@@ -892,16 +892,29 @@ class MainActivity : ComponentActivity() {
                                 onDismiss = { showAiAssistantDialog = false },
                                 onOpenTimerCoach = { viewModel.setNavigationIndex(1) },
                                 onOpenUrgeSurfer = { viewModel.openUrgeSurfer(true) },
-                                onConnectElevenLabs = { viewModel.connectElevenLabs() },
-                                onSelectElevenLabsAgent = { agent -> viewModel.selectElevenLabsAgent(agent) },
+                                onToggleVoiceResponses = { enabled -> viewModel.setMikeVoiceResponsesEnabled(enabled) },
+                                onStartLiveSpeech = { viewModel.startLiveSpeechWithMike(autoSendWhenFinished = true) },
+                                onStopLiveSpeech = { viewModel.stopLiveSpeechWithMike() },
                                 onStartRecording = { viewModel.startRecordingForTranscription() },
                                 onStopRecordingAndTranscribe = { send -> viewModel.stopRecordingAndTranscribe(send) },
                                 onCancelRecording = { viewModel.cancelAudioRecording() },
                                 onTranscribeAudioUri = { uri, send -> viewModel.transcribeSelectedAudioUri(uri, send) },
-                                onClearTranscript = { viewModel.clearTranscribedAudio() },
+                                onUpdateDraftInput = { draft -> viewModel.updateMikeDraftInput(draft) },
                                 onSendAgentMessage = { prompt -> viewModel.sendMikeMessage(prompt) },
                                 onSpeakText = { text -> viewModel.speakWithElevenLabs(text) },
-                                onStopSpeaking = { viewModel.stopElevenLabsSpeech() }
+                                onStopSpeaking = { viewModel.stopElevenLabsSpeech() },
+                                onToggleProposedAction = { id -> viewModel.toggleProposedActionSelection(id) },
+                                onUpdateProposedAction = { id, title, dateIso, time, mins ->
+                                    viewModel.updateProposedAction(id, title, dateIso, time, mins)
+                                },
+                                onConfirmPendingPlan = { viewModel.confirmAndApplyPendingPlan() },
+                                onDismissPendingPlan = { viewModel.dismissPendingPlan() },
+                                onReadScheduleAloud = { viewModel.readScheduleAloud() },
+                                onReadMealPlanAloud = { viewModel.readMealPlanAloud() },
+                                onReadRemindersAloud = { viewModel.readRemindersAloud() },
+                                onReadMotivationAloud = { viewModel.readMotivationAloud() },
+                                onToggleScheduleBlock = { id -> viewModel.toggleScheduleBlockCompleted(id) },
+                                onDeleteScheduleBlock = { id -> viewModel.deleteScheduleBlockById(id) }
                             )
                         }
                             }

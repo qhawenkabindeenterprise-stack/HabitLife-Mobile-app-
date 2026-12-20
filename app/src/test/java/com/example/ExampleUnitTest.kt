@@ -372,4 +372,67 @@ class ExampleUnitTest {
       com.example.ai.GeminiMikeAssistant.buildContextualUserMessage("  Motivate me  ", "")
     )
   }
+
+  @Test
+  fun verifyMikeElevenLabsVoiceIdentityAndNaturalSpeechFormatting() {
+    assertEquals("r8TufvmR3IABF89eoRij", com.example.ai.ElevenLabsAgentService.MIKE_VOICE_ID)
+
+    val formatted = com.example.ai.ElevenLabsAgentService.formatTextForNaturalSpeech(
+      "**Tomorrow's Plan**\n- Study Mathematics for 2 hours\n- Exercise for 30 minutes\n- `Focus` on business"
+    )
+    assertTrue(!formatted.contains("**"))
+    assertTrue(!formatted.contains("`"))
+    assertTrue(formatted.contains("... "))
+    assertTrue(formatted.contains("Study Mathematics for 2 hours"))
+  }
+
+  @Test
+  fun verifyVoiceConfirmAndCancelCommands() {
+    assertTrue(com.example.ai.GeminiMikeAssistant.isVoiceConfirmCommand("Yes, confirm!"))
+    assertTrue(com.example.ai.GeminiMikeAssistant.isVoiceConfirmCommand("go ahead"))
+    assertTrue(!com.example.ai.GeminiMikeAssistant.isVoiceConfirmCommand("create a schedule"))
+    assertTrue(com.example.ai.GeminiMikeAssistant.isVoiceCancelCommand("cancel"))
+    assertTrue(com.example.ai.GeminiMikeAssistant.isVoiceCancelCommand("never mind"))
+  }
+
+  @Test
+  fun verifyRememberItemCustomNotificationTimeParsingAndSchedulingCalculation() {
+    assertEquals("08:05", com.example.data.local.RememberItemsManager.normalizeTimeString(8, 5))
+    assertEquals("23:59", com.example.data.local.RememberItemsManager.normalizeTimeString(29, 99))
+    assertEquals(14 to 30, com.example.data.local.RememberItemsManager.parseTimePair("14:30"))
+    assertEquals(null, com.example.data.local.RememberItemsManager.parseTimePair("invalid"))
+    assertEquals("2:30 PM", com.example.data.local.RememberItemsManager.formatTimeDisplay("14:30"))
+    assertEquals("12:05 AM", com.example.data.local.RememberItemsManager.formatTimeDisplay("00:05"))
+
+    val calNow = java.util.Calendar.getInstance().apply {
+      set(2026, java.util.Calendar.DECEMBER, 16, 10, 0, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }
+    val sameDayTrigger = com.example.reminder.ReminderManager.computeNextTriggerMillis(
+      timeString = "15:45",
+      nowMillis = calNow.timeInMillis
+    )
+    assertTrue(sameDayTrigger != null && sameDayTrigger > calNow.timeInMillis)
+    val sameDayCal = java.util.Calendar.getInstance().apply { timeInMillis = sameDayTrigger!! }
+    assertEquals(16, sameDayCal.get(java.util.Calendar.DAY_OF_MONTH))
+    assertEquals(15, sameDayCal.get(java.util.Calendar.HOUR_OF_DAY))
+    assertEquals(45, sameDayCal.get(java.util.Calendar.MINUTE))
+
+    // Past time on the same day rolls cleanly to tomorrow
+    val nextDayTrigger = com.example.reminder.ReminderManager.computeNextTriggerMillis(
+      timeString = "08:15",
+      nowMillis = calNow.timeInMillis
+    )
+    assertTrue(nextDayTrigger != null && nextDayTrigger > calNow.timeInMillis)
+    val nextDayCal = java.util.Calendar.getInstance().apply { timeInMillis = nextDayTrigger!! }
+    assertEquals(17, nextDayCal.get(java.util.Calendar.DAY_OF_MONTH))
+    assertEquals(8, nextDayCal.get(java.util.Calendar.HOUR_OF_DAY))
+    assertEquals(15, nextDayCal.get(java.util.Calendar.MINUTE))
+
+    // Verify 2-minute interval & distinct per-item notification IDs
+    assertEquals(2 * 60 * 1000L, com.example.reminder.ReminderManager.TWO_MINUTES_MILLIS)
+    val idA = com.example.reminder.ReminderManager.rememberTwoMinuteItemNotificationId("item-keys-a")
+    val idB = com.example.reminder.ReminderManager.rememberTwoMinuteItemNotificationId("item-wallet-b")
+    assertTrue(idA != idB)
+  }
 }
